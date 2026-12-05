@@ -45,12 +45,13 @@ jobs:
         run: npx expo prebuild --platform android --non-interactive
 
       - name: Restore release keystore into runner temp
-        if: ${{ secrets.KEYSTORE_B64 != '' }}
         env:
           KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
         run: |
-          printf '%s' "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/scanguard-release.jks"
-          echo "SCANGUARD_KEYSTORE_PATH=$RUNNER_TEMP/scanguard-release.jks" >> "$GITHUB_ENV"
+          if [ -n "$KEYSTORE_B64" ]; then
+            printf '%s' "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/scanguard-release.jks"
+            echo "SCANGUARD_KEYSTORE_PATH=$RUNNER_TEMP/scanguard-release.jks" >> "$GITHUB_ENV"
+          fi
 
       - name: Build signed arm64-v8a release APK
         env:
