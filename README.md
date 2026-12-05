@@ -1,4 +1,4 @@
-# ScanGuard Mobile — Solana Transaction Firewall & Wallet Exit Guard
+# ScanGuard Mobile — Payer-Side Solana Transaction Firewall
 
 > **Scan. Verify. Review. Sign.** A native Android payer-side transaction firewall and CoinGecko market risk inspector built for **Solana Seeker** and **Mobile Wallet Adapter (MWA)** for the **Superteam Earn × CoinGecko Long Tail Hackathon (Seeker Mobile Track)**.
 
@@ -8,14 +8,12 @@
 
 ## Why Only on a Phone?
 1. **Camera QR Payer-Side Firewall (`Scan` tab):** Point your phone camera at any physical or on-screen Solana Pay QR / SPL mint / wallet address. ScanGuard compares **what you expected** (your pinned payee profile) against **what the camera actually read**—firing haptic alerts (`expo-haptics`) and hard-blocking signing on recipient/mint/network mismatches or untrusted `solana:https://...` transaction-request URLs.
-2. **Wallet Exit Guard (`Exit Guard` tab):** Connects to your wallet (or inspects any Mainnet wallet) and makes a single batched CoinGecko `/tokens/multi` call to answer *"Could I actually exit this holding?"* (position USD vs. top-pool liquidity reserve + authority flags).
-3. **Verifiable Local Audit Receipts (`History` tab):** Every blocked scan and confirmed Devnet MWA payment records a deterministic SHA-256 `intent_hash`, market timestamp, policy verdict, and Solana Explorer transaction signature in local SQLite (`expo-sqlite`).
+2. **Verifiable Local Audit Receipts (`History` tab):** Every blocked scan and confirmed Devnet MWA payment records a deterministic SHA-256 `intent_hash`, market timestamp, policy verdict, and Solana Explorer transaction signature in local SQLite (`expo-sqlite`).
 
 ## CoinGecko API Integration
 All CoinGecko Pro/Analyst API calls are routed through a fixed-route **Cloudflare Worker proxy** (`worker/src/index.ts`) so **zero API keys ship in the Android APK or repository**:
 - `GET /v1/sol-price` → CoinGecko `/simple/price?ids=solana&vs_currencies=usd,inr&include_last_updated_at=true` (45s Edge Cache) for timestamped SOL fiat reference on Devnet/Mainnet scans.
 - `GET /v1/token-audit/:mint` → CoinGecko `/onchain/networks/solana/tokens/{mint}/info` + `/pools` (90s Edge Cache) for pool reserves, 24h volume, pool age, GT Score, top-10 concentration, and mint/freeze authority flags.
-- `GET /v1/wallet-exit/:wallet` → Mainnet SPL token accounts enriched in 1 call via CoinGecko `/onchain/networks/solana/tokens/multi/{mints}` (60s Edge Cache).
 - Visible, tappable **Powered by CoinGecko API** and **On-chain data provided by GeckoTerminal** links appear directly beside every data card.
 
 ## Solana Mobile Integration

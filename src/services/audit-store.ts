@@ -23,25 +23,30 @@ let dbPromise: Promise<SQLite.SQLiteDatabase> | null = null;
 async function getDb(): Promise<SQLite.SQLiteDatabase> {
   if (!dbPromise) {
     dbPromise = (async () => {
-      const db = await SQLite.openDatabaseAsync('scanguard_audit.db');
-      await db.execAsync(`
-        CREATE TABLE IF NOT EXISTS audit_receipts (
-          id INTEGER PRIMARY KEY AUTOINCREMENT,
-          schema_version TEXT NOT NULL,
-          policy_version TEXT NOT NULL,
-          network TEXT NOT NULL,
-          intent_hash TEXT NOT NULL,
-          recipient TEXT NOT NULL,
-          amount_display TEXT NOT NULL,
-          market_evidence_time TEXT NOT NULL,
-          policy_result TEXT NOT NULL,
-          wallet_approval TEXT NOT NULL,
-          transaction_signature TEXT,
-          confirmation_status TEXT NOT NULL,
-          created_at TEXT NOT NULL
-        );
-      `);
-      return db;
+      try {
+        const db = await SQLite.openDatabaseAsync('scanguard_audit.db');
+        await db.execAsync(`
+          CREATE TABLE IF NOT EXISTS audit_receipts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            schema_version TEXT NOT NULL,
+            policy_version TEXT NOT NULL,
+            network TEXT NOT NULL,
+            intent_hash TEXT NOT NULL,
+            recipient TEXT NOT NULL,
+            amount_display TEXT NOT NULL,
+            market_evidence_time TEXT NOT NULL,
+            policy_result TEXT NOT NULL,
+            wallet_approval TEXT NOT NULL,
+            transaction_signature TEXT,
+            confirmation_status TEXT NOT NULL,
+            created_at TEXT NOT NULL
+          );
+        `);
+        return db;
+      } catch (err) {
+        dbPromise = null;
+        throw err;
+      }
     })();
   }
   return dbPromise;
