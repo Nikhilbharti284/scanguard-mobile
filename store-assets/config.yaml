@@ -19,7 +19,7 @@ release:
   catalog:
     en-US:
       name: ScanGuard Mobile
-      short_description: Payer-side Solana QR firewall & CoinGecko risk shield
+      short_description: Payer-side Solana QR firewall & CoinGecko shield
       long_description: >
         ScanGuard Mobile is a native Android transaction firewall for Solana Seeker and MWA wallets.
         Scan Solana Pay QRs or token mints, inspect live CoinGecko DEX liquidity and authority risk indicators,

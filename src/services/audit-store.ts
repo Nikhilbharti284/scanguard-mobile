@@ -1,5 +1,7 @@
 import * as SQLite from 'expo-sqlite';
 
+export type ReceiptStatus = 'submitted' | 'confirmed' | 'pending_unknown' | 'blocked' | 'rejected' | 'failed';
+
 export interface AuditReceipt {
   id?: number;
   schema_version: string;
@@ -12,7 +14,7 @@ export interface AuditReceipt {
   policy_result: string;
   wallet_approval: 'received' | 'rejected' | 'blocked_before_wallet';
   transaction_signature: string | null;
-  confirmation_status: 'confirmed' | 'blocked' | 'rejected' | 'failed';
+  confirmation_status: ReceiptStatus;
   created_at: string;
 }
 
@@ -45,9 +47,9 @@ async function getDb(): Promise<SQLite.SQLiteDatabase> {
   return dbPromise;
 }
 
-export async function saveAuditReceipt(receipt: Omit<AuditReceipt, 'id'>): Promise<void> {
+export async function saveAuditReceipt(receipt: Omit<AuditReceipt, 'id'>): Promise<number> {
   const db = await getDb();
-  await db.runAsync(
+  const res = await db.runAsync(
     `INSERT INTO audit_receipts (
       schema_version, policy_version, network, intent_hash, recipient,
       amount_display, market_evidence_time, policy_result, wallet_approval,
@@ -68,12 +70,15 @@ export async function saveAuditReceipt(receipt: Omit<AuditReceipt, 'id'>): Promi
       receipt.created_at,
     ]
   );
+  return res.lastInsertRowId;
+}
+
+export async function updateReceiptStatus(id: number, status: ReceiptStatus): Promise<void> {
+  const db = await getDb();
+  await db.runAsync(`UPDATE audit_receipts SET confirmation_status = ? WHERE id = ?`, [status, id]);
 }
 
 export async function listAuditReceipts(limit = 30): Promise<AuditReceipt[]> {
   const db = await getDb();
-  return db.getAllAsync<AuditReceipt>(
-    `SELECT * FROM audit_receipts ORDER BY id DESC LIMIT ?`,
-    [limit]
-  );
+  return db.getAllAsync<AuditReceipt>(`SELECT * FROM audit_receipts ORDER BY id DESC LIMIT ?`, [limit]);
 }

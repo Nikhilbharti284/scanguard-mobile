@@ -11,7 +11,8 @@
         "android.permission.SYSTEM_ALERT_WINDOW"
       ],
       "package": "com.nikhilbharti.scanguard",
-      "predictiveBackGestureEnabled": false
+      "predictiveBackGestureEnabled": false,
+      "versionCode": 1
     },
     "experiments": {
       "reactCompiler": true,
@@ -54,6 +55,7 @@
     "web": {
       "favicon": "./assets/images/favicon.png",
       "output": "static"
-    }
+    },
+    "version": "1.0.0"
   }
 }

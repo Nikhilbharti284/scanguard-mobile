@@ -31,27 +31,48 @@ jobs:
           java-version: '17'
 
       - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools platforms;android-37 build-tools;37.0.0 ndk;27.1.12297006'
+          log-accepted-android-sdk-licenses: 'false'
 
       - name: Install dependencies
         run: npm ci
 
+      - name: TypeScript typecheck
+        run: npx tsc --noEmit
+
       - name: Run deterministic security tests
         run: node --test tests/scanguard.test.mjs
 
+      - name: Validate required signing secrets and proxy URL
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          EXPO_PUBLIC_API_URL: ${{ vars.EXPO_PUBLIC_API_URL }}
+        run: |
+          for var in KEYSTORE_B64 KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD EXPO_PUBLIC_API_URL; do
+            if [ -z "${!var}" ]; then
+              echo "ERROR: Required secret/variable $var is missing!"
+              exit 1
+            fi
+          done
+
       - name: Prebuild Android native project
         env:
+          CI: '1'
           EXPO_PUBLIC_API_URL: ${{ vars.EXPO_PUBLIC_API_URL }}
-        run: npx expo prebuild --platform android --non-interactive
+        run: npx expo prebuild --platform android --no-install
 
       - name: Restore release keystore into runner temp
         env:
           KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
         run: |
-          if [ -n "$KEYSTORE_B64" ]; then
-            printf '%s' "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/scanguard-release.jks"
-            echo "SCANGUARD_KEYSTORE_PATH=$RUNNER_TEMP/scanguard-release.jks" >> "$GITHUB_ENV"
-          fi
+          printf '%s' "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/scanguard-release.jks"
+          test -s "$RUNNER_TEMP/scanguard-release.jks"
+          echo "SCANGUARD_KEYSTORE_PATH=$RUNNER_TEMP/scanguard-release.jks" >> "$GITHUB_ENV"
 
       - name: Build signed arm64-v8a release APK
         env:
@@ -65,12 +86,17 @@ jobs:
           chmod +x gradlew
           ./gradlew :app:assembleRelease --no-daemon -Dorg.gradle.jvmargs="-Xmx4g -XX:MaxMetaspaceSize=1g"
 
-      - name: Verify APK signature and checksum
+      - name: Verify APK signature, non-debug cert, and checksum
         run: |
           APK="android/app/build/outputs/apk/release/app-release.apk"
           ls -lh "$APK"
           APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
-          "$APKSIGNER" verify --print-certs "$APK"
+          CERT_OUT=$("$APKSIGNER" verify --print-certs "$APK")
+          echo "$CERT_OUT"
+          if echo "$CERT_OUT" | grep -qi "Android Debug"; then
+            echo "ERROR: APK is signed with Android Debug key instead of release keystore!"
+            exit 1
+          fi
           sha256sum "$APK" | tee scanguard-release.apk.sha256
 
       - name: Upload signed APK artifact
@@ -78,5 +104,13 @@ jobs:
         with:
           name: scanguard-mobile-release-apk
           path: |
+            android/app/build/outputs/apk/release/app-release.apk
+            scanguard-release.apk.sha256
+
+      - name: Publish GitHub Release on version tags
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
             android/app/build/outputs/apk/release/app-release.apk
             scanguard-release.apk.sha256

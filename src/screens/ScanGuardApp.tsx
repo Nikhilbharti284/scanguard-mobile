@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   SafeAreaView,
   View,
@@ -14,49 +14,57 @@ import {
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import * as Haptics from 'expo-haptics';
 import { useMobileWallet } from '@wallet-ui/react-native-kit';
-import { address, createTransactionMessage, pipe, setTransactionMessageFeePayerSigner, setTransactionMessageLifetimeUsingBlockhash, appendTransactionMessageInstructions } from '@solana/kit';
+import {
+  address,
+  appendTransactionMessageInstructions,
+  createTransactionMessage,
+  getBase58Decoder,
+  pipe,
+  setTransactionMessageFeePayerSigner,
+  setTransactionMessageLifetimeUsingBlockhash,
+  signAndSendTransactionMessageWithSigners,
+  type Signature,
+} from '@solana/kit';
 import { getTransferSolInstruction } from '@solana-program/system';
 
 import { parseScanInput, ParsedPaymentIntent } from '../security/parse-payment';
 import { evaluateMarketEvidence, MarketPolicyEvaluation, TokenMarketEvidence } from '../security/market-policy';
 import {
   evaluateTransactionFirewall,
-  evaluateWalletHoldingExit,
   FirewallVerdict,
   TrustedPayeeProfile,
-  WalletExitAssessment,
 } from '../security/transaction-policy';
 import { sha256Hex } from '../security/verify-intent';
-import {
-  fetchSolReferencePrice,
-  fetchTokenMarketAudit,
-  fetchWalletExitGuard,
-  fetchSeekerStatus,
-  SolPriceResponse,
-  SeekerStatusResponse,
-} from '../services/coingecko';
-import { AuditReceipt, listAuditReceipts, saveAuditReceipt } from '../services/audit-store';
+import { fetchSolReferencePrice, fetchTokenMarketAudit, SolPriceResponse } from '../services/coingecko';
+import { verifySeekerOnMainnet, SeekerVerificationResult } from '../services/seeker';
+import { AuditReceipt, listAuditReceipts, saveAuditReceipt, updateReceiptStatus } from '../services/audit-store';
 
-type TabKey = 'scan' | 'exit' | 'history' | 'seeker';
+type TabKey = 'scan' | 'history' | 'seeker';
 
-// Pinned trusted Devnet demo payee profile for judge reproducibility
+interface ReviewedSnapshot {
+  intent: ParsedPaymentIntent;
+  verdict: FirewallVerdict;
+  solPrice: SolPriceResponse | null;
+  tokenEvidence: TokenMarketEvidence | null;
+  marketEval: MarketPolicyEvaluation | null;
+  payeeId: string | null;
+}
+
 const TRUSTED_PAYEES: TrustedPayeeProfile[] = [
   {
     id: 'devnet-merchant',
     displayName: 'ScanGuard Demo Merchant (Devnet)',
     expectedRecipient: '85dYVCWv7WnVfHevFw7WCyRsWKK6YFs75cE2GWtVprVG',
     expectedNetwork: 'devnet',
-    maxAmountAtomic: 500_000_000n, // 0.5 SOL cap
+    maxAmountAtomic: 500_000_000n,
   },
 ];
 
-// Built-in reproducible fixtures for judges testing without a second screen
+// Clean Devnet fixture omits memo/reference so on-chain transfer matches reviewed fields 100%
 const DEMO_FIXTURES = {
-  mismatchBadRecipient:
-    'solana:11111111111111111111111111111111?amount=0.01&label=Demo%20Merchant&memo=FakeQR',
-  mainnetTokenInspect: 'JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN', // JUP mint (inspect-only)
-  cleanDevnetInvoice:
-    'solana:85dYVCWv7WnVfHevFw7WCyRsWKK6YFs75cE2GWtVprVG?amount=0.001&label=ScanGuard%20Demo&memo=VerifiedInvoice',
+  mismatchBadRecipient: 'solana:11111111111111111111111111111111?amount=0.01&label=Demo%20Merchant',
+  mainnetTokenInspect: 'JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN',
+  cleanDevnetInvoice: 'solana:85dYVCWv7WnVfHevFw7WCyRsWKK6YFs75cE2GWtVprVG?amount=0.001&label=ScanGuard%20Demo',
 };
 
 export default function ScanGuardApp() {
@@ -65,40 +73,27 @@ export default function ScanGuardApp() {
   const [permission, requestPermission] = useCameraPermissions();
   const [cameraOpen, setCameraOpen] = useState(false);
 
-  // Scan & Firewall state
   const [rawInput, setRawInput] = useState('');
   const [selectedPayeeId, setSelectedPayeeId] = useState<string | null>('devnet-merchant');
-  const [parsed, setParsed] = useState<ParsedPaymentIntent | null>(null);
-  const [solPrice, setSolPrice] = useState<SolPriceResponse | null>(null);
-  const [tokenEvidence, setTokenEvidence] = useState<TokenMarketEvidence | null>(null);
-  const [marketEval, setMarketEval] = useState<MarketPolicyEvaluation | null>(null);
-  const [verdict, setVerdict] = useState<FirewallVerdict | null>(null);
-  const [loadingScan, setLoadingScan] = useState(false);
+  const [reviewed, setReviewed] = useState<ReviewedSnapshot | null>(null);
+  const [isScanning, setIsScanning] = useState(false);
+  const [isSigning, setIsSigning] = useState(false);
   const [txStatus, setTxStatus] = useState<string | null>(null);
   const [lastTxSig, setLastTxSig] = useState<string | null>(null);
 
-  // Wallet Exit Guard state
-  const [exitWalletInput, setExitWalletInput] = useState('');
-  const [exitResults, setExitResults] = useState<WalletExitAssessment[]>([]);
-  const [exitLoading, setExitLoading] = useState(false);
-  const [exitUnavailable, setExitUnavailable] = useState(false);
-
-  // Audit history state
   const [receipts, setReceipts] = useState<AuditReceipt[]>([]);
-
-  // Seeker SGT / .skr state
-  const [seekerInfo, setSeekerInfo] = useState<SeekerStatusResponse | null>(null);
+  const [seekerInfo, setSeekerInfo] = useState<SeekerVerificationResult | null>(null);
   const [simulateSgtDemo, setSimulateSgtDemo] = useState(false);
 
-  const connectedAddress = wallet.account?.address?.toString() ?? null;
+  const scanSeqRef = useRef(0);
+  const connectedAddress = wallet.account?.address ? String(wallet.account.address) : null;
   const selectedPayee = TRUSTED_PAYEES.find((p) => p.id === selectedPayeeId) ?? null;
 
   const refreshHistory = useCallback(async () => {
     try {
-      const rows = await listAuditReceipts(30);
-      setReceipts(rows);
+      setReceipts(await listAuditReceipts(30));
     } catch {
-      // ignore on first boot
+      // ignore initial boot
     }
   }, []);
 
@@ -108,170 +103,232 @@ export default function ScanGuardApp() {
 
   useEffect(() => {
     if (connectedAddress) {
-      fetchSeekerStatus(connectedAddress).then(setSeekerInfo);
+      verifySeekerOnMainnet(connectedAddress).then(setSeekerInfo);
     } else {
       setSeekerInfo(null);
     }
   }, [connectedAddress]);
 
+  const invalidateReview = useCallback(() => {
+    scanSeqRef.current += 1;
+    setReviewed(null);
+    setTxStatus(null);
+    setLastTxSig(null);
+  }, []);
+
+  const handleSelectPayee = (id: string | null) => {
+    setSelectedPayeeId(id);
+    invalidateReview();
+  };
+
   const runInspection = useCallback(
     async (inputText: string) => {
+      const mySeq = ++scanSeqRef.current;
       setRawInput(inputText);
       setCameraOpen(false);
+      setReviewed(null);
       setTxStatus(null);
       setLastTxSig(null);
-      setLoadingScan(true);
+      setIsScanning(true);
 
       await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
 
       const intent = parseScanInput(inputText);
-      setParsed(intent);
 
-      let mEval: MarketPolicyEvaluation | null = null;
+      // Live Devnet RPC health probe
+      let rpcHealthy = false;
+      try {
+        await wallet.client.rpc.getLatestBlockhash({ commitment: 'confirmed' }).send();
+        rpcHealthy = true;
+      } catch {
+        rpcHealthy = false;
+      }
+
+      let sp: SolPriceResponse | null = null;
       let tEv: TokenMarketEvidence | null = null;
+      let mEval: MarketPolicyEvaluation | null = null;
 
       if (intent.kind === 'solana_pay_sol') {
-        const sp = await fetchSolReferencePrice();
-        setSolPrice(sp);
-        setTokenEvidence(null);
+        sp = await fetchSolReferencePrice();
       } else if (intent.kind === 'solana_pay_spl' && intent.splTokenMint) {
         tEv = await fetchTokenMarketAudit(intent.splTokenMint);
-        setTokenEvidence(tEv);
         mEval = evaluateMarketEvidence(tEv);
       } else if (intent.kind === 'bare_address' && intent.recipient) {
         tEv = await fetchTokenMarketAudit(intent.recipient);
-        setTokenEvidence(tEv);
         mEval = evaluateMarketEvidence(tEv);
-      } else {
-        setTokenEvidence(null);
       }
 
-      setMarketEval(mEval);
+      // Drop stale async scan if user started a newer scan or changed payee
+      if (scanSeqRef.current !== mySeq) return;
 
       const fw = evaluateTransactionFirewall({
         intent,
         activeCluster: 'devnet',
         expectedProfile: selectedPayee,
         marketEval: mEval,
-        rpcHealthy: true,
+        rpcHealthy,
       });
-      setVerdict(fw);
+
+      setReviewed({
+        intent,
+        verdict: fw,
+        solPrice: sp,
+        tokenEvidence: tEv,
+        marketEval: mEval,
+        payeeId: selectedPayeeId,
+      });
+      setIsScanning(false);
 
       if (fw.decision === 'mismatch_blocked') {
         await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
-        const intentHash = await sha256Hex(fw.canonicalIntentString);
-        await saveAuditReceipt({
-          schema_version: '1.0',
-          policy_version: '1.0',
-          network: 'devnet',
-          intent_hash: intentHash,
-          recipient: intent.recipient ?? 'invalid',
-          amount_display: intent.amountDecimal ? `${intent.amountDecimal} SOL` : 'N/A',
-          market_evidence_time: tEv?.fetchedAtIso ?? new Date().toISOString(),
-          policy_result: fw.decision,
-          wallet_approval: 'blocked_before_wallet',
-          transaction_signature: null,
-          confirmation_status: 'blocked',
-          created_at: new Date().toISOString(),
-        });
-        await refreshHistory();
+        try {
+          const intentHash = await sha256Hex(fw.canonicalIntentString);
+          await saveAuditReceipt({
+            schema_version: '1.1',
+            policy_version: '1.1',
+            network: 'devnet',
+            intent_hash: intentHash,
+            recipient: intent.recipient ?? 'invalid',
+            amount_display: intent.amountDecimal ? `${intent.amountDecimal} SOL` : 'N/A',
+            market_evidence_time: tEv?.fetchedAtIso ?? sp?.fetchedAtIso ?? new Date().toISOString(),
+            policy_result: fw.decision,
+            wallet_approval: 'blocked_before_wallet',
+            transaction_signature: null,
+            confirmation_status: 'blocked',
+            created_at: new Date().toISOString(),
+          });
+          await refreshHistory();
+        } catch {
+          // non-blocking receipt log failure
+        }
       } else if (fw.decision === 'review_only') {
         await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
       } else {
         await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       }
-
-      setLoadingScan(false);
     },
-    [selectedPayee, refreshHistory]
+    [selectedPayee, selectedPayeeId, wallet.client.rpc, refreshHistory]
   );
 
-  const handleReviewAndSign = async () => {
-    if (!parsed || !verdict || !verdict.canOpenWallet) return;
-    if (parsed.kind !== 'solana_pay_sol' || !parsed.recipient || !parsed.amountAtomic) return;
-
-    try {
-      setTxStatus('Connecting / requesting wallet review...');
-      if (!wallet.account) {
-        await wallet.connect();
+  const pollConfirmation = async (sig: string): Promise<'confirmed' | 'failed' | 'pending_unknown'> => {
+    for (let attempt = 0; attempt < 10; attempt++) {
+      try {
+        const res = await wallet.client.rpc
+          .getSignatureStatuses([sig as Signature], { searchTransactionHistory: true })
+          .send();
+        const st = res.value?.[0];
+        if (st) {
+          if (st.err !== null) return 'failed';
+          if (st.confirmationStatus === 'confirmed' || st.confirmationStatus === 'finalized') {
+            return 'confirmed';
+          }
+        }
+      } catch {
+        // retry
       }
-      if (!wallet.account) {
-        setTxStatus('Wallet connection cancelled.');
+      await new Promise((r) => setTimeout(r, 1500));
+    }
+    return 'pending_unknown';
+  };
+
+  const handleReviewAndSign = async () => {
+    if (isScanning || isSigning || !reviewed || !reviewed.verdict.canOpenWallet) return;
+    if (!wallet.account) {
+      setTxStatus('Connect your Solana wallet first, then tap Review & Sign.');
+      return;
+    }
+    const { intent, verdict, solPrice } = reviewed;
+    if (intent.kind !== 'solana_pay_sol' || !intent.recipient || !intent.amountAtomic) return;
+
+    setIsSigning(true);
+    setLastTxSig(null);
+    try {
+      // Re-verify fresh blockhash & policy immediately before opening wallet
+      setTxStatus('Fetching fresh Devnet blockhash...');
+      const {
+        context: { slot },
+        value: latestBlockhash,
+      } = await wallet.client.rpc.getLatestBlockhash({ commitment: 'confirmed' }).send();
+
+      const freshVerdict = evaluateTransactionFirewall({
+        intent,
+        activeCluster: 'devnet',
+        expectedProfile: selectedPayee,
+        marketEval: reviewed.marketEval,
+        rpcHealthy: true,
+      });
+      if (!freshVerdict.canOpenWallet) {
+        setTxStatus('Firewall blocked signing after final pre-flight re-check.');
+        setIsSigning(false);
         return;
       }
 
-      // Re-verify canonical intent right before opening wallet
-      const intentHash = await sha256Hex(verdict.canonicalIntentString);
-      setTxStatus('Building native Devnet SOL transfer...');
-
-      const { value: latestBlockhash } = await wallet.client.rpc
-        .getLatestBlockhash({ commitment: 'confirmed' })
-        .send();
+      const intentHash = await sha256Hex(freshVerdict.canonicalIntentString);
+      const payer = wallet.getTransactionSigner(wallet.account.address, slot);
 
       const transferIx = getTransferSolInstruction({
-        source: wallet.signer,
-        destination: address(parsed.recipient),
-        amount: parsed.amountAtomic,
+        source: payer,
+        destination: address(intent.recipient),
+        amount: intent.amountAtomic,
       });
 
       const txMsg = pipe(
         createTransactionMessage({ version: 0 }),
-        (m) => setTransactionMessageFeePayerSigner(wallet.signer, m),
+        (m) => setTransactionMessageFeePayerSigner(payer, m),
         (m) => setTransactionMessageLifetimeUsingBlockhash(latestBlockhash, m),
         (m) => appendTransactionMessageInstructions([transferIx], m)
       );
 
       setTxStatus('Awaiting explicit approval in your Solana wallet...');
-      const signature = await wallet.signAndSendTransaction(txMsg);
-      const sigStr = String(signature);
-
-      await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      const sigBytes = await signAndSendTransactionMessageWithSigners(txMsg);
+      const sigStr = getBase58Decoder().decode(sigBytes);
       setLastTxSig(sigStr);
-      setTxStatus('Confirmed on Solana Devnet!');
 
-      await saveAuditReceipt({
-        schema_version: '1.0',
-        policy_version: '1.0',
+      // Submit != Confirm: record as 'submitted' first, then verify via getSignatureStatuses
+      setTxStatus('Submitted to Devnet — verifying on-chain confirmation...');
+      const rowId = await saveAuditReceipt({
+        schema_version: '1.1',
+        policy_version: '1.1',
         network: 'devnet',
         intent_hash: intentHash,
-        recipient: parsed.recipient,
-        amount_display: `${parsed.amountDecimal} SOL`,
+        recipient: intent.recipient,
+        amount_display: `${intent.amountDecimal} SOL`,
         market_evidence_time: solPrice?.fetchedAtIso ?? new Date().toISOString(),
-        policy_result: verdict.decision,
+        policy_result: freshVerdict.decision,
         wallet_approval: 'received',
         transaction_signature: sigStr,
-        confirmation_status: 'confirmed',
+        confirmation_status: 'submitted',
         created_at: new Date().toISOString(),
       });
       await refreshHistory();
+
+      const finalStatus = await pollConfirmation(sigStr);
+      await updateReceiptStatus(rowId, finalStatus);
+      await refreshHistory();
+
+      if (finalStatus === 'confirmed') {
+        await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+        setTxStatus('Confirmed on Solana Devnet!');
+      } else if (finalStatus === 'failed') {
+        await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+        setTxStatus('Transaction failed on-chain (check Explorer).');
+      } else {
+        setTxStatus('Submitted — confirmation still pending (do not blindly resend; check Explorer).');
+      }
     } catch (err: any) {
       await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
-      setTxStatus(`Wallet signing did not complete: ${err?.message ?? 'Cancelled or RPC error'}`);
+      setTxStatus(`Signing cancelled or failed: ${err?.message ?? 'Unknown error'}`);
+    } finally {
+      setIsSigning(false);
     }
-  };
-
-  const handleRunExitGuard = async () => {
-    const target = (exitWalletInput.trim() || connectedAddress || '').trim();
-    if (!target) return;
-    setExitLoading(true);
-    setExitUnavailable(false);
-    const res = await fetchWalletExitGuard(target);
-    if (res.dataUnavailable) {
-      setExitUnavailable(true);
-      setExitResults([]);
-    } else {
-      setExitResults(res.holdings.map(evaluateWalletHoldingExit));
-    }
-    setExitLoading(false);
   };
 
   return (
     <SafeAreaView style={styles.root}>
-      {/* Header */}
       <View style={styles.header}>
         <View>
           <Text style={styles.brand}>ScanGuard</Text>
-          <Text style={styles.subtitle}>Transaction Firewall · Devnet Execution / Mainnet Intel</Text>
+          <Text style={styles.subtitle}>Payer-Side Solana Firewall · Devnet Exec / Mainnet Intel</Text>
         </View>
         <TouchableOpacity
           style={styles.walletBtn}
@@ -286,26 +343,24 @@ export default function ScanGuardApp() {
       <ScrollView style={styles.body} contentContainerStyle={{ paddingBottom: 96 }}>
         {tab === 'scan' && (
           <View style={styles.section}>
-            {/* Pinned Payee Selector */}
             <View style={styles.card}>
               <Text style={styles.cardLabel}>EXPECTED PAYEE PROFILE (FIREWALL BASELINE)</Text>
               <View style={styles.rowGap}>
                 <TouchableOpacity
                   style={[styles.chip, selectedPayeeId === 'devnet-merchant' && styles.chipActive]}
-                  onPress={() => setSelectedPayeeId('devnet-merchant')}
+                  onPress={() => handleSelectPayee('devnet-merchant')}
                 >
                   <Text style={styles.chipText}>Demo Merchant (Devnet)</Text>
                 </TouchableOpacity>
                 <TouchableOpacity
                   style={[styles.chip, selectedPayeeId === null && styles.chipActive]}
-                  onPress={() => setSelectedPayeeId(null)}
+                  onPress={() => handleSelectPayee(null)}
                 >
                   <Text style={styles.chipText}>No Pinned Payee</Text>
                 </TouchableOpacity>
               </View>
             </View>
 
-            {/* Camera / QR Scanner */}
             <View style={styles.card}>
               <Text style={styles.cardLabel}>SCAN OR PASTE SOLANA QR</Text>
               {cameraOpen ? (
@@ -339,119 +394,129 @@ export default function ScanGuardApp() {
                 placeholder="Paste solana:... URI or token mint address"
                 placeholderTextColor="#64748B"
                 value={rawInput}
-                onChangeText={setRawInput}
+                onChangeText={(txt) => {
+                  setRawInput(txt);
+                  invalidateReview();
+                }}
                 autoCapitalize="none"
                 autoCorrect={false}
               />
-              <TouchableOpacity style={styles.secondaryBtn} onPress={() => runInspection(rawInput)}>
-                <Text style={styles.btnText}>Inspect Input</Text>
+              <TouchableOpacity
+                style={styles.secondaryBtn}
+                disabled={isScanning || isSigning}
+                onPress={() => runInspection(rawInput)}
+              >
+                <Text style={styles.btnText}>{isScanning ? 'Inspecting...' : 'Inspect Input'}</Text>
               </TouchableOpacity>
 
-              {/* Judge 1-Tap Reproducible Fixtures */}
               <Text style={[styles.cardLabel, { marginTop: 14 }]}>REPRODUCIBLE TEST FIXTURES</Text>
               <View style={styles.rowGap}>
-                <TouchableOpacity
-                  style={styles.fixtureDanger}
-                  onPress={() => runInspection(DEMO_FIXTURES.mismatchBadRecipient)}
-                >
+                <TouchableOpacity style={styles.fixtureDanger} onPress={() => runInspection(DEMO_FIXTURES.mismatchBadRecipient)}>
                   <Text style={styles.fixtureText}>1. Bad Recipient QR (Block)</Text>
                 </TouchableOpacity>
-                <TouchableOpacity
-                  style={styles.fixtureNeutral}
-                  onPress={() => runInspection(DEMO_FIXTURES.mainnetTokenInspect)}
-                >
+                <TouchableOpacity style={styles.fixtureNeutral} onPress={() => runInspection(DEMO_FIXTURES.mainnetTokenInspect)}>
                   <Text style={styles.fixtureText}>2. Mainnet JUP Mint</Text>
                 </TouchableOpacity>
-                <TouchableOpacity
-                  style={styles.fixtureOk}
-                  onPress={() => runInspection(DEMO_FIXTURES.cleanDevnetInvoice)}
-                >
+                <TouchableOpacity style={styles.fixtureOk} onPress={() => runInspection(DEMO_FIXTURES.cleanDevnetInvoice)}>
                   <Text style={styles.fixtureText}>3. Clean Devnet Invoice</Text>
                 </TouchableOpacity>
               </View>
             </View>
 
-            {loadingScan && <ActivityIndicator size="large" color="#38BDF8" style={{ marginVertical: 16 }} />}
+            {isScanning && <ActivityIndicator size="large" color="#38BDF8" style={{ marginVertical: 16 }} />}
 
-            {/* Firewall Verdict Card */}
-            {verdict && parsed && (
+            {reviewed && (
               <View
                 style={[
                   styles.card,
-                  verdict.decision === 'mismatch_blocked'
+                  reviewed.verdict.decision === 'mismatch_blocked'
                     ? styles.borderRed
-                    : verdict.decision === 'review_only'
+                    : reviewed.verdict.decision === 'review_only'
                     ? styles.borderAmber
                     : styles.borderGreen,
                 ]}
               >
                 <Text style={styles.verdictTitle}>
-                  {verdict.decision === 'mismatch_blocked'
+                  {reviewed.verdict.decision === 'mismatch_blocked'
                     ? 'BLOCKED — MISMATCH / POLICY VIOLATION'
-                    : verdict.decision === 'review_only'
+                    : reviewed.verdict.decision === 'review_only'
                     ? 'REVIEW ONLY — CAUTION'
                     : 'READY FOR WALLET REVIEW'}
                 </Text>
-                <Text style={styles.metaText}>Input Type: {parsed.kind}</Text>
-                {parsed.recipient && <Text style={styles.metaText}>Recipient: {parsed.recipient}</Text>}
-                {parsed.amountDecimal && (
+                <Text style={styles.metaText}>Input Type: {reviewed.intent.kind}</Text>
+                {reviewed.intent.recipient && <Text style={styles.metaText}>Recipient: {reviewed.intent.recipient}</Text>}
+                {reviewed.intent.amountDecimal && (
                   <Text style={styles.metaText}>
-                    Amount: {parsed.amountDecimal} {parsed.kind === 'solana_pay_sol' ? 'SOL (Devnet)' : 'SPL'}
+                    Amount: {reviewed.intent.amountDecimal} {reviewed.intent.kind === 'solana_pay_sol' ? 'SOL (Devnet)' : 'SPL'}
                   </Text>
                 )}
 
-                {verdict.reasons.map((r, idx) => (
+                {reviewed.verdict.reasons.map((r, idx) => (
                   <Text key={idx} style={styles.reasonText}>• {r}</Text>
                 ))}
 
-                {/* CoinGecko SOL Reference Card */}
-                {parsed.kind === 'solana_pay_sol' && solPrice && (
+                {reviewed.intent.kind === 'solana_pay_sol' && reviewed.solPrice && (
                   <View style={styles.subCard}>
                     <Text style={styles.cardLabel}>MAINNET SOL REFERENCE (ESTIMATED ONLY)</Text>
                     <Text style={styles.metaText}>
-                      {solPrice.dataUnavailable
-                        ? 'Market reference unavailable (offline / proxy unconfigured)'
-                        : `1 SOL ≈ $${solPrice.usd ?? '—'} USD / ₹${solPrice.inr ?? '—'} INR`}
+                      {reviewed.solPrice.dataUnavailable
+                        ? 'Market reference unavailable'
+                        : `1 SOL ≈ $${reviewed.solPrice.usd ?? '—'} USD / ₹${reviewed.solPrice.inr ?? '—'} INR`}
                     </Text>
-                    <Text style={styles.tinyText}>Devnet test SOL has no cash value. Fetched: {solPrice.fetchedAtIso}</Text>
+                    <Text style={styles.tinyText}>Devnet test SOL has no cash value. Fetched: {reviewed.solPrice.fetchedAtIso}</Text>
                     <TouchableOpacity onPress={() => Linking.openURL('https://www.coingecko.com/en/api')}>
                       <Text style={styles.attributionLink}>Powered by CoinGecko API ↗</Text>
                     </TouchableOpacity>
                   </View>
                 )}
 
-                {/* CoinGecko Token Market Evidence Card */}
-                {tokenEvidence && marketEval && (
+                {reviewed.tokenEvidence && reviewed.marketEval && (
                   <View style={styles.subCard}>
                     <Text style={styles.cardLabel}>COINGECKO MAINNET MARKET EVIDENCE</Text>
                     <Text style={styles.metaText}>
-                      {tokenEvidence.name ?? tokenEvidence.mint.slice(0, 12)} ({tokenEvidence.symbol ?? 'SPL'})
+                      {reviewed.tokenEvidence.name ?? reviewed.tokenEvidence.mint.slice(0, 12)} ({reviewed.tokenEvidence.symbol ?? 'SPL'})
                     </Text>
                     <Text style={styles.metaText}>
-                      Price: {tokenEvidence.priceUsd !== null ? `$${tokenEvidence.priceUsd}` : 'N/A'} · Top Pool Reserve:{' '}
-                      {tokenEvidence.reserveUsd !== null ? `$${tokenEvidence.reserveUsd.toLocaleString()}` : 'N/A'}
+                      Price: {reviewed.tokenEvidence.priceUsd !== null ? `$${reviewed.tokenEvidence.priceUsd}` : 'N/A'} · Top Pool Reserve:{' '}
+                      {reviewed.tokenEvidence.reserveUsd !== null ? `$${reviewed.tokenEvidence.reserveUsd.toLocaleString()}` : 'N/A'}
                     </Text>
                     <Text style={styles.metaText}>
-                      24h Vol: {tokenEvidence.volume24hUsd !== null ? `$${tokenEvidence.volume24hUsd.toLocaleString()}` : 'N/A'} · Top-10 Holders:{' '}
-                      {tokenEvidence.top10HolderPct !== null ? `${tokenEvidence.top10HolderPct.toFixed(1)}%` : 'N/A'}
+                      24h Vol: {reviewed.tokenEvidence.volume24hUsd !== null ? `$${reviewed.tokenEvidence.volume24hUsd.toLocaleString()}` : 'N/A'} · Top-10 Holders:{' '}
+                      {reviewed.tokenEvidence.top10HolderPct !== null ? `${reviewed.tokenEvidence.top10HolderPct.toFixed(1)}%` : 'N/A'}
                     </Text>
-                    {marketEval.indicators.map((ind, i) => (
+                    {reviewed.marketEval.indicators.map((ind, i) => (
                       <Text key={i} style={styles.reasonText}>
                         [{ind.severity.toUpperCase()}] {ind.title}: {ind.detail}
                       </Text>
                     ))}
-                    <Text style={styles.tinyText}>{marketEval.disclaimer}</Text>
-                    <TouchableOpacity onPress={() => Linking.openURL('https://www.geckoterminal.com')}>
-                      <Text style={styles.attributionLink}>On-chain data provided by GeckoTerminal & CoinGecko API ↗</Text>
-                    </TouchableOpacity>
+                    <Text style={styles.tinyText}>{reviewed.marketEval.disclaimer}</Text>
+                    <View style={styles.rowGap}>
+                      <TouchableOpacity onPress={() => Linking.openURL('https://www.coingecko.com/en/api')}>
+                        <Text style={styles.attributionLink}>Powered by CoinGecko API ↗</Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity onPress={() => Linking.openURL('https://www.geckoterminal.com')}>
+                        <Text style={styles.attributionLink}>On-chain data by GeckoTerminal ↗</Text>
+                      </TouchableOpacity>
+                    </View>
                   </View>
                 )}
 
-                {/* Wallet Action Button */}
-                {verdict.canOpenWallet ? (
-                  <TouchableOpacity style={styles.approveBtn} onPress={handleReviewAndSign}>
-                    <Text style={styles.btnText}>Review & Sign in Wallet (Devnet)</Text>
-                  </TouchableOpacity>
+                {reviewed.verdict.canOpenWallet ? (
+                  connectedAddress ? (
+                    <TouchableOpacity
+                      style={[styles.approveBtn, isSigning && { opacity: 0.6 }]}
+                      disabled={isSigning || isScanning}
+                      onPress={handleReviewAndSign}
+                    >
+                      <Text style={styles.btnText}>
+                        {isSigning ? 'Signing & Confirming...' : 'Review & Sign in Wallet (Devnet)'}
+                      </Text>
+                    </TouchableOpacity>
+                  ) : (
+                    <TouchableOpacity style={styles.primaryBtn} onPress={() => wallet.connect()}>
+                      <Text style={styles.btnText}>Step 1: Connect Solana Wallet to Continue</Text>
+                    </TouchableOpacity>
+                  )
                 ) : (
                   <View style={styles.blockedBar}>
                     <Text style={styles.blockedBarText}>Wallet Signing Disabled by Firewall</Text>
@@ -463,7 +528,7 @@ export default function ScanGuardApp() {
                   <TouchableOpacity
                     onPress={() => Linking.openURL(`https://explorer.solana.com/tx/${lastTxSig}?cluster=devnet`)}
                   >
-                    <Text style={styles.attributionLink}>View Confirmed Devnet Receipt on Solana Explorer ↗</Text>
+                    <Text style={styles.attributionLink}>View Devnet Transaction on Solana Explorer ↗</Text>
                   </TouchableOpacity>
                 )}
               </View>
@@ -471,58 +536,14 @@ export default function ScanGuardApp() {
           </View>
         )}
 
-        {tab === 'exit' && (
-          <View style={styles.section}>
-            <View style={styles.card}>
-              <Text style={styles.cardLabel}>WALLET EXIT GUARD (MAINNET LIQUIDITY CHECK)</Text>
-              <Text style={styles.tinyText}>
-                Checks held SPL tokens against CoinGecko top-pool liquidity reserves in one batched call.
-              </Text>
-              <TextInput
-                style={styles.input}
-                placeholder={connectedAddress ?? 'Enter any Solana Mainnet wallet address'}
-                placeholderTextColor="#64748B"
-                value={exitWalletInput}
-                onChangeText={setExitWalletInput}
-                autoCapitalize="none"
-              />
-              <TouchableOpacity style={styles.primaryBtn} onPress={handleRunExitGuard}>
-                <Text style={styles.btnText}>Analyze Exit Liquidity</Text>
-              </TouchableOpacity>
-              <TouchableOpacity onPress={() => Linking.openURL('https://www.coingecko.com/en/api')}>
-                <Text style={styles.attributionLink}>Data provided by CoinGecko API & GeckoTerminal ↗</Text>
-              </TouchableOpacity>
-            </View>
-
-            {exitLoading && <ActivityIndicator size="large" color="#38BDF8" />}
-            {exitUnavailable && (
-              <View style={styles.card}>
-                <Text style={styles.metaText}>Exit Guard data unavailable — check proxy configuration or network.</Text>
-              </View>
-            )}
-            {exitResults.map((item) => (
-              <View key={item.mint} style={styles.card}>
-                <Text style={styles.verdictTitle}>
-                  {item.symbol} · {item.exitSignal.toUpperCase()}
-                </Text>
-                <Text style={styles.metaText}>
-                  Est. Position: {item.positionUsd !== null ? `$${item.positionUsd.toFixed(2)}` : 'Unpriced'}
-                </Text>
-                {item.notes.map((n, i) => (
-                  <Text key={i} style={styles.reasonText}>• {n}</Text>
-                ))}
-              </View>
-            ))}
-          </View>
-        )}
-
         {tab === 'history' && (
           <View style={styles.section}>
             <View style={styles.card}>
               <Text style={styles.cardLabel}>LOCAL SQLITE AUDIT RECEIPTS ({receipts.length})</Text>
-              {receipts.length === 0 && (
-                <Text style={styles.tinyText}>No receipts yet. Run a scan or Devnet transfer to record one.</Text>
-              )}
+              <Text style={styles.tinyText}>
+                Local device records linked to on-chain Solana Explorer proofs (not independently tamper-proof).
+              </Text>
+              {receipts.length === 0 && <Text style={styles.tinyText}>No receipts recorded yet.</Text>}
               {receipts.map((r) => (
                 <View key={r.id} style={styles.subCard}>
                   <Text style={styles.metaText}>
@@ -532,9 +553,7 @@ export default function ScanGuardApp() {
                   <Text style={styles.tinyText}>Policy: {r.policy_result} · {r.created_at}</Text>
                   {r.transaction_signature && (
                     <TouchableOpacity
-                      onPress={() =>
-                        Linking.openURL(`https://explorer.solana.com/tx/${r.transaction_signature}?cluster=devnet`)
-                      }
+                      onPress={() => Linking.openURL(`https://explorer.solana.com/tx/${r.transaction_signature}?cluster=devnet`)}
                     >
                       <Text style={styles.attributionLink}>Explorer Tx ↗</Text>
                     </TouchableOpacity>
@@ -549,15 +568,13 @@ export default function ScanGuardApp() {
           <View style={styles.section}>
             <View style={styles.card}>
               <Text style={styles.cardLabel}>SEEKER GENESIS TOKEN (SGT) & .SKR IDENTITY</Text>
+              <Text style={styles.metaText}>Wallet: {connectedAddress ?? 'Not connected'}</Text>
               <Text style={styles.metaText}>
-                Wallet: {connectedAddress ?? 'Not connected'}
-              </Text>
-              <Text style={styles.metaText}>
-                Live Mainnet SGT Status:{' '}
+                Mainnet SGT Status:{' '}
                 {simulateSgtDemo
                   ? 'SIMULATED SGT (Demo Preview Only — Not Verified)'
                   : seekerInfo?.status === 'holds_sgt'
-                  ? 'Wallet holds SGT (Verified via Mainnet Token-2022 Group)'
+                  ? 'Wallet holds SGT (Mainnet Token-2022 Group Verified)'
                   : seekerInfo?.status === 'not_detected'
                   ? 'SGT not detected on Mainnet'
                   : 'Verification unavailable'}
@@ -570,19 +587,18 @@ export default function ScanGuardApp() {
                 <Switch value={simulateSgtDemo} onValueChange={setSimulateSgtDemo} />
               </View>
               <Text style={styles.tinyText}>
-                SGT group: GT22s89nU4iWFkNXj1Bw6uYhJJWDRPpShHt4Bk8f99Te. Simulated mode never grants verified status.
+                Verified via @solana-mobile/skr-genesis-token against canonical SGT group GT22s89nU4iWFkNXj1Bw6uYhJJWDRPpShHt4Bk8f99Te.
               </Text>
             </View>
           </View>
         )}
       </ScrollView>
 
-      {/* Bottom Tab Bar */}
       <View style={styles.tabBar}>
-        {(['scan', 'exit', 'history', 'seeker'] as TabKey[]).map((k) => (
+        {(['scan', 'history', 'seeker'] as TabKey[]).map((k) => (
           <TouchableOpacity key={k} style={[styles.tabItem, tab === k && styles.tabItemActive]} onPress={() => setTab(k)}>
             <Text style={[styles.tabText, tab === k && styles.tabTextActive]}>
-              {k === 'scan' ? 'Scan' : k === 'exit' ? 'Exit Guard' : k === 'history' ? 'History' : 'Seeker'}
+              {k === 'scan' ? 'Scan Firewall' : k === 'history' ? 'Receipts' : 'Seeker'}
             </Text>
           </TouchableOpacity>
         ))}
@@ -593,14 +609,7 @@ export default function ScanGuardApp() {
 
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: '#0B1020' },
-  header: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    padding: 16,
-    borderBottomWidth: 1,
-    borderBottomColor: '#1E293B',
-  },
+  header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', padding: 16, borderBottomWidth: 1, borderBottomColor: '#1E293B' },
   brand: { color: '#F8FAFC', fontSize: 20, fontWeight: '800' },
   subtitle: { color: '#94A3B8', fontSize: 11, marginTop: 2 },
   walletBtn: { backgroundColor: '#0EA5E9', paddingHorizontal: 12, paddingVertical: 8, borderRadius: 8 },
@@ -618,16 +627,7 @@ const styles = StyleSheet.create({
   reasonText: { color: '#CBD5E1', fontSize: 12, marginTop: 3 },
   tinyText: { color: '#94A3B8', fontSize: 11, marginTop: 4 },
   attributionLink: { color: '#38BDF8', fontSize: 12, fontWeight: '600', marginTop: 8, textDecorationLine: 'underline' },
-  input: {
-    backgroundColor: '#0F172A',
-    color: '#F8FAFC',
-    borderRadius: 8,
-    padding: 10,
-    borderWidth: 1,
-    borderColor: '#334155',
-    marginTop: 10,
-    fontSize: 13,
-  },
+  input: { backgroundColor: '#0F172A', color: '#F8FAFC', borderRadius: 8, padding: 10, borderWidth: 1, borderColor: '#334155', marginTop: 10, fontSize: 13 },
   primaryBtn: { backgroundColor: '#2563EB', padding: 12, borderRadius: 8, alignItems: 'center', marginTop: 6 },
   secondaryBtn: { backgroundColor: '#334155', padding: 10, borderRadius: 8, alignItems: 'center', marginTop: 8 },
   approveBtn: { backgroundColor: '#10B981', padding: 14, borderRadius: 8, alignItems: 'center', marginTop: 12 },
@@ -646,13 +646,7 @@ const styles = StyleSheet.create({
   closeCamBtn: { position: 'absolute', bottom: 10, alignSelf: 'center', backgroundColor: '#0F172ACC', padding: 8, borderRadius: 8 },
   statusText: { color: '#FDE68A', fontSize: 12, marginTop: 8, fontWeight: '600' },
   switchRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 10 },
-  tabBar: {
-    flexDirection: 'row',
-    backgroundColor: '#0F172A',
-    borderTopWidth: 1,
-    borderTopColor: '#1E293B',
-    paddingVertical: 8,
-  },
+  tabBar: { flexDirection: 'row', backgroundColor: '#0F172A', borderTopWidth: 1, borderTopColor: '#1E293B', paddingVertical: 8 },
   tabItem: { flex: 1, alignItems: 'center', paddingVertical: 6 },
   tabItemActive: { borderBottomWidth: 2, borderBottomColor: '#38BDF8' },
   tabText: { color: '#94A3B8', fontSize: 12, fontWeight: '600' },

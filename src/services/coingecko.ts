@@ -1,5 +1,4 @@
 import { TokenMarketEvidence } from '../security/market-policy';
-import { WalletHoldingExitInput } from '../security/transaction-policy';
 
 export interface SolPriceResponse {
   usd: number | null;
@@ -11,167 +10,86 @@ export interface SolPriceResponse {
   attribution: string;
 }
 
-export interface WalletExitResponse {
-  wallet: string;
-  holdings: WalletHoldingExitInput[];
-  fetchedAtIso: string;
-  dataUnavailable: boolean;
-  attribution: string;
-}
-
-export interface SeekerStatusResponse {
-  wallet: string;
-  status: 'holds_sgt' | 'not_detected' | 'unavailable';
-  sgtMints: string[];
-  primarySkrDomain: string | null;
-  checkedAtIso: string;
-}
-
 const DEFAULT_TIMEOUT_MS = 8000;
 
 export function getProxyBaseUrl(): string {
-  const url = process.env.EXPO_PUBLIC_API_URL?.trim() || '';
-  return url.replace(/\/+$/, '');
+  return (process.env.EXPO_PUBLIC_API_URL?.trim() || '').replace(/\/+$/, '');
 }
 
-async function fetchJsonWithTimeout<T>(url: string, timeoutMs = DEFAULT_TIMEOUT_MS): Promise<T> {
+async function fetchJsonWithTimeout(url: string, timeoutMs = DEFAULT_TIMEOUT_MS): Promise<Record<string, unknown>> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const res = await fetch(url, {
-      method: 'GET',
-      headers: { Accept: 'application/json' },
-      signal: controller.signal,
-    });
-    if (!res.ok) {
-      throw new Error(`Proxy HTTP ${res.status}`);
-    }
-    return (await res.json()) as T;
+    const res = await fetch(url, { method: 'GET', headers: { Accept: 'application/json' }, signal: controller.signal });
+    if (!res.ok) throw new Error(`Proxy HTTP ${res.status}`);
+    const parsed: unknown = await res.json();
+    if (!parsed || typeof parsed !== 'object') throw new Error('Invalid JSON object');
+    return parsed as Record<string, unknown>;
   } finally {
     clearTimeout(timer);
   }
+}
+
+function asFiniteNum(v: unknown): number | null {
+  return typeof v === 'number' && Number.isFinite(v) ? v : null;
+}
+
+function asBoolOrNull(v: unknown): boolean | null {
+  return typeof v === 'boolean' ? v : null;
 }
 
 export async function fetchSolReferencePrice(): Promise<SolPriceResponse> {
   const base = getProxyBaseUrl();
   const now = new Date().toISOString();
   if (!base) {
-    return {
-      usd: null,
-      inr: null,
-      fetchedAtIso: now,
-      providerUpdatedAtIso: null,
-      isStale: false,
-      dataUnavailable: true,
-      attribution: 'Powered by CoinGecko API',
-    };
+    return { usd: null, inr: null, fetchedAtIso: now, providerUpdatedAtIso: null, isStale: false, dataUnavailable: true, attribution: 'Powered by CoinGecko API' };
   }
   try {
-    return await fetchJsonWithTimeout<SolPriceResponse>(`${base}/v1/sol-price`);
-  } catch {
+    const raw = await fetchJsonWithTimeout(`${base}/v1/sol-price`);
     return {
-      usd: null,
-      inr: null,
-      fetchedAtIso: now,
-      providerUpdatedAtIso: null,
-      isStale: false,
-      dataUnavailable: true,
+      usd: asFiniteNum(raw.usd),
+      inr: asFiniteNum(raw.inr),
+      fetchedAtIso: typeof raw.fetchedAtIso === 'string' ? raw.fetchedAtIso : now,
+      providerUpdatedAtIso: typeof raw.providerUpdatedAtIso === 'string' ? raw.providerUpdatedAtIso : null,
+      isStale: raw.isStale === true,
+      dataUnavailable: raw.dataUnavailable === true || asFiniteNum(raw.usd) === null,
       attribution: 'Powered by CoinGecko API',
     };
+  } catch {
+    return { usd: null, inr: null, fetchedAtIso: now, providerUpdatedAtIso: null, isStale: false, dataUnavailable: true, attribution: 'Powered by CoinGecko API' };
   }
 }
 
 export async function fetchTokenMarketAudit(mint: string): Promise<TokenMarketEvidence> {
   const base = getProxyBaseUrl();
   const now = new Date().toISOString();
-  if (!base) {
+  const fallback: TokenMarketEvidence = {
+    mint, priceUsd: null, reserveUsd: null, volume24hUsd: null, fdvUsd: null,
+    poolAgeHours: null, top10HolderPct: null, gtScore: null,
+    mintAuthorityActive: null, freezeAuthorityActive: null, fetchedAtIso: now, dataUnavailable: true,
+  };
+  if (!base) return fallback;
+  try {
+    const raw = await fetchJsonWithTimeout(`${base}/v1/token-audit/${encodeURIComponent(mint)}`);
     return {
       mint,
-      priceUsd: null,
-      reserveUsd: null,
-      volume24hUsd: null,
-      fdvUsd: null,
-      poolAgeHours: null,
-      top10HolderPct: null,
-      gtScore: null,
-      mintAuthorityActive: null,
-      freezeAuthorityActive: null,
-      fetchedAtIso: now,
-      dataUnavailable: true,
+      symbol: typeof raw.symbol === 'string' ? raw.symbol : undefined,
+      name: typeof raw.name === 'string' ? raw.name : undefined,
+      priceUsd: asFiniteNum(raw.priceUsd),
+      reserveUsd: asFiniteNum(raw.reserveUsd),
+      volume24hUsd: asFiniteNum(raw.volume24hUsd),
+      fdvUsd: asFiniteNum(raw.fdvUsd),
+      poolAgeHours: asFiniteNum(raw.poolAgeHours),
+      top10HolderPct: asFiniteNum(raw.top10HolderPct),
+      gtScore: asFiniteNum(raw.gtScore),
+      mintAuthorityActive: asBoolOrNull(raw.mintAuthorityActive),
+      freezeAuthorityActive: asBoolOrNull(raw.freezeAuthorityActive),
+      fetchedAtIso: typeof raw.fetchedAtIso === 'string' ? raw.fetchedAtIso : now,
+      providerUpdatedAtIso: typeof raw.providerUpdatedAtIso === 'string' ? raw.providerUpdatedAtIso : null,
+      isStale: raw.isStale === true,
+      dataUnavailable: raw.dataUnavailable === true,
     };
-  }
-  try {
-    return await fetchJsonWithTimeout<TokenMarketEvidence>(
-      `${base}/v1/token-audit/${encodeURIComponent(mint)}`
-    );
   } catch {
-    return {
-      mint,
-      priceUsd: null,
-      reserveUsd: null,
-      volume24hUsd: null,
-      fdvUsd: null,
-      poolAgeHours: null,
-      top10HolderPct: null,
-      gtScore: null,
-      mintAuthorityActive: null,
-      freezeAuthorityActive: null,
-      fetchedAtIso: now,
-      dataUnavailable: true,
-    };
-  }
-}
-
-export async function fetchWalletExitGuard(wallet: string): Promise<WalletExitResponse> {
-  const base = getProxyBaseUrl();
-  const now = new Date().toISOString();
-  if (!base) {
-    return {
-      wallet,
-      holdings: [],
-      fetchedAtIso: now,
-      dataUnavailable: true,
-      attribution: 'On-chain data provided by GeckoTerminal & CoinGecko API',
-    };
-  }
-  try {
-    return await fetchJsonWithTimeout<WalletExitResponse>(
-      `${base}/v1/wallet-exit/${encodeURIComponent(wallet)}`
-    );
-  } catch {
-    return {
-      wallet,
-      holdings: [],
-      fetchedAtIso: now,
-      dataUnavailable: true,
-      attribution: 'On-chain data provided by GeckoTerminal & CoinGecko API',
-    };
-  }
-}
-
-export async function fetchSeekerStatus(wallet: string): Promise<SeekerStatusResponse> {
-  const base = getProxyBaseUrl();
-  const now = new Date().toISOString();
-  if (!base) {
-    return {
-      wallet,
-      status: 'unavailable',
-      sgtMints: [],
-      primarySkrDomain: null,
-      checkedAtIso: now,
-    };
-  }
-  try {
-    return await fetchJsonWithTimeout<SeekerStatusResponse>(
-      `${base}/v1/seeker/${encodeURIComponent(wallet)}`
-    );
-  } catch {
-    return {
-      wallet,
-      status: 'unavailable',
-      sgtMints: [],
-      primarySkrDomain: null,
-      checkedAtIso: now,
-    };
+    return fallback;
   }
 }

@@ -1,7 +1,7 @@
 const { withAppBuildGradle } = require('@expo/config-plugins');
 
 /**
- * Configures Android release signing from environment variables (GitHub Actions secrets)
+ * Strictly configures Android release signing inside buildTypes.release
  * and restricts release builds to arm64-v8a as required by Solana dApp Store.
  */
 module.exports = function withReleaseSigning(config) {
@@ -10,23 +10,31 @@ module.exports = function withReleaseSigning(config) {
 
     const releaseSigningBlock = `
         release {
-            if (System.getenv("SCANGUARD_KEYSTORE_PATH")) {
-                storeFile file(System.getenv("SCANGUARD_KEYSTORE_PATH"))
-                storePassword System.getenv("KEYSTORE_PASSWORD")
-                keyAlias System.getenv("KEY_ALIAS")
-                keyPassword System.getenv("KEY_PASSWORD")
-            }
+            storeFile file(System.getenv("SCANGUARD_KEYSTORE_PATH") ?: "missing.jks")
+            storePassword System.getenv("KEYSTORE_PASSWORD") ?: ""
+            keyAlias System.getenv("KEY_ALIAS") ?: ""
+            keyPassword System.getenv("KEY_PASSWORD") ?: ""
         }`;
 
     if (!contents.includes('SCANGUARD_KEYSTORE_PATH')) {
-      contents = contents.replace(
-        /signingConfigs\s*\{/,
-        `signingConfigs {\n${releaseSigningBlock}`
-      );
-      contents = contents.replace(
-        /(release\s*\{[\s\S]*?)signingConfig\s+signingConfigs\.debug/,
-        `$1signingConfig System.getenv("SCANGUARD_KEYSTORE_PATH") ? signingConfigs.release : signingConfigs.debug`
-      );
+      const signingMatches = contents.match(/signingConfigs\s*\{/g) || [];
+      if (signingMatches.length !== 1) {
+        throw new Error(`Expected 1 signingConfigs block, found ${signingMatches.length}`);
+      }
+      contents = contents.replace(/signingConfigs\s*\{/, `signingConfigs {\n${releaseSigningBlock}`);
+
+      // Strictly scope replacement to buildTypes { ... release { ... signingConfig signingConfigs.debug ... } }
+      const btIdx = contents.indexOf('buildTypes');
+      if (btIdx === -1) throw new Error('buildTypes block not found in app/build.gradle');
+      const beforeBt = contents.slice(0, btIdx);
+      const fromBt = contents.slice(btIdx);
+
+      const relRegex = /(release\s*\{[\s\S]*?)signingConfig\s+signingConfigs\.debug/;
+      if (!relRegex.test(fromBt)) {
+        throw new Error('buildTypes.release signingConfig signingConfigs.debug not found');
+      }
+      const patchedFromBt = fromBt.replace(relRegex, '$1signingConfig signingConfigs.release');
+      contents = beforeBt + patchedFromBt;
     }
 
     if (!contents.includes('abiFilters "arm64-v8a"')) {
