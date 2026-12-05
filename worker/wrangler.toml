@@ -1,0 +1,6 @@
+name = "scanguard-coingecko-proxy"
+main = "src/index.ts"
+compatibility_date = "2026-12-01"
+
+[vars]
+SOLANA_MAINNET_RPC_URL = "https://api.mainnet-beta.solana.com"

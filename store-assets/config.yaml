@@ -1,0 +1,27 @@
+publisher:
+  name: Nikhil Bharti
+  website: https://nikhilbharti284.github.io/scanguard-mobile/
+  email: nikhilbharti594@gmail.com
+app:
+  name: ScanGuard Mobile
+  android_package: com.nikhilbharti.scanguard
+  urls:
+    license_url: https://nikhilbharti284.github.io/scanguard-mobile/terms.html
+    copyright_url: https://nikhilbharti284.github.io/scanguard-mobile/terms.html
+    privacy_policy_url: https://nikhilbharti284.github.io/scanguard-mobile/privacy.html
+    website: https://nikhilbharti284.github.io/scanguard-mobile/
+  media:
+    - purpose: icon
+      uri: ./icon-512.png
+    - purpose: banner
+      uri: ./banner-1200x600.png
+release:
+  catalog:
+    en-US:
+      name: ScanGuard Mobile
+      short_description: Payer-side Solana QR firewall & CoinGecko risk shield
+      long_description: >
+        ScanGuard Mobile is a native Android transaction firewall for Solana Seeker and MWA wallets.
+        Scan Solana Pay QRs or token mints, inspect live CoinGecko DEX liquidity and authority risk indicators,
+        block mismatched recipients before opening your wallet, and verify wallet exit liquidity.
+      new_in_version: Initial v1.0.0 release with Transaction Firewall, Wallet Exit Guard, MWA Devnet signing, and SGT verification.

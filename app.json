@@ -7,8 +7,10 @@
         "foregroundImage": "./assets/images/android-icon-foreground.png",
         "monochromeImage": "./assets/images/android-icon-monochrome.png"
       },
-      "blockedPermissions": ["android.permission.SYSTEM_ALERT_WINDOW"],
-      "package": "com.anonymous.scanguard_mobile",
+      "blockedPermissions": [
+        "android.permission.SYSTEM_ALERT_WINDOW"
+      ],
+      "package": "com.nikhilbharti.scanguard",
       "predictiveBackGestureEnabled": false
     },
     "experiments": {
@@ -19,7 +21,7 @@
     "ios": {
       "icon": "./assets/expo.icon"
     },
-    "name": "Scanguard Mobile",
+    "name": "ScanGuard Mobile",
     "orientation": "portrait",
     "plugins": [
       [
@@ -41,7 +43,10 @@
         }
       ],
       "expo-status-bar",
-      "expo-font"
+      "expo-font",
+      "expo-sqlite",
+      "expo-secure-store",
+      "./plugins/withReleaseSigning"
     ],
     "scheme": "scanguard-mobile",
     "slug": "scanguard-mobile",
