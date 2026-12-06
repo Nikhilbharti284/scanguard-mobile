@@ -11,7 +11,7 @@
 
 | Scan Firewall & QR Guard | Solflare MWA + Live CoinGecko Price | Solana Devnet Confirmation |
 | :---: | :---: | :---: |
-| [docs/screenshots/01-scan-firewall.jpg] | [docs/screenshots/02-coingecko-mwa-review.jpg] | [docs/screenshots/03-devnet-confirmed.jpg] |
+| <img src="docs/screenshots/01-scan-firewall.jpg" width="240" alt="Scan Firewall" /> | <img src="docs/screenshots/02-coingecko-mwa-review.jpg" width="240" alt="CoinGecko and MWA Review" /> | <img src="docs/screenshots/03-devnet-confirmed.jpg" width="240" alt="Devnet Confirmed" /> |
 
 ## Why Only on a Phone?
 1. **Camera QR Payer-Side Firewall (`Scan` tab):** Point your phone camera at any physical or on-screen Solana Pay QR / SPL mint / wallet address. ScanGuard compares **what you expected** (your pinned payee profile) against **what the camera actually read**—firing haptic alerts (`expo-haptics`) and hard-blocking signing on recipient/mint/network mismatches or untrusted `solana:https://...` transaction-request URLs.
