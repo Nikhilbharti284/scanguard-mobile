@@ -6,6 +6,13 @@
 - **Live Privacy Policy & Terms (dApp Store Ready):** Hosted via GitHub Pages (`/docs`).
 - **Data Attribution:** Powered by [CoinGecko API](https://www.coingecko.com/en/api) & [GeckoTerminal](https://www.geckoterminal.com).
 
+
+## App Screenshots (On-Device Android `v1.0.0`)
+
+| Scan Firewall & QR Guard | Solflare MWA + Live CoinGecko Price | Solana Devnet Confirmation |
+| :---: | :---: | :---: |
+| [docs/screenshots/01-scan-firewall.jpg] | [docs/screenshots/02-coingecko-mwa-review.jpg] | [docs/screenshots/03-devnet-confirmed.jpg] |
+
 ## Why Only on a Phone?
 1. **Camera QR Payer-Side Firewall (`Scan` tab):** Point your phone camera at any physical or on-screen Solana Pay QR / SPL mint / wallet address. ScanGuard compares **what you expected** (your pinned payee profile) against **what the camera actually read**—firing haptic alerts (`expo-haptics`) and hard-blocking signing on recipient/mint/network mismatches or untrusted `solana:https://...` transaction-request URLs.
 2. **Verifiable Local Audit Receipts (`History` tab):** Every blocked scan and confirmed Devnet MWA payment records a deterministic SHA-256 `intent_hash`, market timestamp, policy verdict, and Solana Explorer transaction signature in local SQLite (`expo-sqlite`).
